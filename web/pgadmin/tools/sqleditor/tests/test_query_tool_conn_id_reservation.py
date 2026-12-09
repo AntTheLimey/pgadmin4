@@ -98,6 +98,41 @@ class InitSqleditorConnIdTestCase(BaseTestGenerator):
                              if self.reserved == 2 else '101')
 
 
+class InitSqleditorConnectionLostTestCase(BaseTestGenerator):
+    """A lost connection is raised after the ids reserved here are
+    released."""
+
+    scenarios = [
+        ('New Query Tool loses its connection', dict(
+            kwargs={}, released={'101', '102'})),
+        ('Upgraded Query Tool loses its connection', dict(
+            kwargs={'conn_id': '42'}, released={'101'})),
+    ]
+
+    def setUp(self):
+        unittest.TestCase.setUp(self)
+
+    def runTest(self):
+        manager = MagicMock()
+        manager.reserve_conn_id.side_effect = ['101', '102']
+        manager.connection.side_effect = \
+            sqleditor.ConnectionLost(1, None, None)
+
+        with self.app.test_request_context(), \
+                patch.object(sqleditor, 'get_server',
+                             return_value=_server()), \
+                patch.object(sqleditor, 'get_driver') as get_driver, \
+                patch.object(sqleditor, 'ObjectRegistry'), \
+                patch.object(sqleditor, 'Preferences'), \
+                patch.object(sqleditor, 'pickle'):
+            get_driver.return_value.connection_manager.return_value = \
+                manager
+            with self.assertRaises(sqleditor.ConnectionLost):
+                sqleditor._init_sqleditor(1, True, 1, 1, 1, **self.kwargs)
+
+        self.assertEqual(_released(manager), self.released)
+
+
 class InitSqleditorNoServerTestCase(BaseTestGenerator):
     """No id is reserved when the server cannot be found."""
 
@@ -132,7 +167,11 @@ class InitViewdataConnIdTestCase(BaseTestGenerator):
         ('Object is gone', dict(
             connect=CONNECTED, registry_error=sqleditor.ObjectGone('gone'),
             status=410)),
+        ('View/Edit Data loses its connection', dict(
+            connect=CONNECTED, registry_error=None, status=503,
+            conn_error=sqleditor.ConnectionLost(1, None, None))),
     ]
+    conn_error = None
 
     def setUp(self):
         unittest.TestCase.setUp(self)
@@ -143,6 +182,7 @@ class InitViewdataConnIdTestCase(BaseTestGenerator):
         conn = MagicMock(sign_in_again=False)
         conn.connect.return_value = (True, None)
         manager.connection.return_value = conn
+        manager.connection.side_effect = self.conn_error
 
         with patch.object(sqleditor, 'get_server', return_value=_server()), \
                 patch.object(sqleditor, 'get_driver') as get_driver, \

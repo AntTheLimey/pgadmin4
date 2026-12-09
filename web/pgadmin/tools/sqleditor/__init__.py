@@ -333,6 +333,8 @@ def initialize_viewdata(trans_id, cmd_type, obj_type, sgid, sid, did, obj_id):
                     errormsg=str(msg))
         default_conn = manager.connection(did=did)
     except (ConnectionLost, SSHTunnelConnectionLost):
+        if conn_id is not None:
+            _release_conn_ids(manager, [conn_id])
         raise
     except Exception as e:
         current_app.logger.error(e)
@@ -745,6 +747,7 @@ def _init_sqleditor(trans_id, connect, sgid, sid, did, dbname=None, **kwargs):
 
     except (ConnectionLost, SSHTunnelConnectionLost) as e:
         current_app.logger.error(e)
+        _release_conn_ids(manager, reserved)
         raise
     except Exception as e:
         current_app.logger.error(e)
