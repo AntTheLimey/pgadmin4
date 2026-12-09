@@ -49,6 +49,7 @@ from pgadmin.utils.ajax import make_json_response, bad_request, \
     success_return, internal_server_error, service_unavailable, gone
 from pgadmin.utils.driver import get_driver
 from pgadmin.utils.driver.abstract import BaseDriver
+from pgadmin.utils.driver.psycopg3.server_manager import CONN_STRING
 from pgadmin.utils.crypto import encrypt
 from pgadmin.utils.master_password import get_crypt_key
 from pgadmin.utils.auth_method import is_token_auth_method
@@ -932,35 +933,26 @@ def close_sqleditor_session(trans_id):
         # Use pickle.loads function to get the command object
         cmd_obj = pickle.loads(cmd_obj_str)
 
-        # if connection id is None then no need to release the connection
-        if cmd_obj.conn_id is not None:
-            manager = get_driver(
-                PG_DEFAULT_DRIVER).connection_manager(cmd_obj.sid)
-            if manager is not None:
-                conn = manager.connection(
-                    did=cmd_obj.did, conn_id=cmd_obj.conn_id)
-
-                # Release the connection
-                if conn.connected():
-                    conn.cancel_transaction(cmd_obj.conn_id, cmd_obj.did)
-                    manager.release(did=cmd_obj.did, conn_id=cmd_obj.conn_id)
-                    # Check if all the connections of the adhoc server is
-                    # closed then delete the server from the pgadmin database.
-                    check_and_delete_adhoc_server(cmd_obj.sid)
-
-        # Close the auto complete connection
-        if hasattr(cmd_obj, 'conn_id_ac') and cmd_obj.conn_id_ac is not None:
-            manager = get_driver(
-                PG_DEFAULT_DRIVER).connection_manager(cmd_obj.sid)
-            if manager is not None:
-                conn = manager.connection(
-                    did=cmd_obj.did, conn_id=cmd_obj.conn_id_ac)
-
-                # Release the connection
-                if conn.connected():
-                    conn.cancel_transaction(cmd_obj.conn_id_ac, cmd_obj.did)
-                    manager.release(did=cmd_obj.did,
-                                    conn_id=cmd_obj.conn_id_ac)
+        manager = get_driver(PG_DEFAULT_DRIVER).connection_manager(cmd_obj.sid)
+        if manager is not None:
+            for conn_id in (cmd_obj.conn_id,
+                            getattr(cmd_obj, 'conn_id_ac', None)):
+                if conn_id is None:
+                    continue
+                # manager.connection() would create an entry for an id
+                # that was never opened, so look it up instead.
+                conn = manager.connections.get(CONN_STRING.format(conn_id))
+                if conn and conn.connected():
+                    try:
+                        conn.cancel_transaction(conn_id, cmd_obj.did)
+                    except Exception:
+                        current_app.logger.exception(
+                            'Could not cancel the transaction of '
+                            'connection %s.', conn_id)
+                manager.release(conn_id=conn_id)
+            # Delete the adhoc server once all its connections are closed.
+            if cmd_obj.conn_id is not None:
+                check_and_delete_adhoc_server(cmd_obj.sid)
 
 
 def check_transaction_status(trans_id, auto_comp=False):
