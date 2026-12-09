@@ -95,20 +95,42 @@ class ConcurrentReserveTest(BaseTestGenerator):
         self.assertEqual(sorted(results), ['10', '9'])
 
 
-class ConnectionClearsReservationTest(BaseTestGenerator):
-    """Making the connection turns the reservation into an entry."""
+def _register(m):
+    with patch.object(server_manager, 'Connection'), \
+            patch.object(server_manager, 'get_crypt_key',
+                         return_value=(True, 'k')):
+        cid = m.reserve_conn_id()
+        m.connection(conn_id=cid, database='postgres')
+    return cid
 
-    scenarios = [('Connection clears reservation', dict())]
+
+class ConnectionKeepsReservationTest(BaseTestGenerator):
+    """Making the connection leaves the id reserved."""
+
+    scenarios = [('Connection keeps reservation', dict())]
 
     def runTest(self):
         m = _manager()
-        with patch.object(server_manager, 'Connection'), \
-                patch.object(server_manager, 'get_crypt_key',
-                             return_value=(True, 'k')):
-            cid = m.reserve_conn_id()
-            m.connection(conn_id=cid, database='postgres')
+        cid = _register(m)
         self.assertIn('CONN:' + cid, m.connections)
-        self.assertNotIn(cid, m.reserved_conn_ids)
+        self.assertIn(cid, m.reserved_conn_ids)
+
+
+class FullReleaseKeepsReservationTest(BaseTestGenerator):
+    """An open tab's id is not handed out after a full release."""
+
+    scenarios = [('Full release keeps reservation', dict())]
+
+    def runTest(self):
+        m = _manager()
+        cid = _register(m)
+        with patch.object(m, 'stop_ssh_tunnel'), \
+                patch.object(m, 'update_session'):
+            self.assertTrue(m.release())
+        self.assertEqual(m.connections, {})
+        with patch.object(server_manager.secrets, 'choice',
+                          side_effect=[int(cid), int(cid) + 1]):
+            self.assertEqual(m.reserve_conn_id(), str(int(cid) + 1))
 
 
 class ReleaseClearsReservationTest(BaseTestGenerator):

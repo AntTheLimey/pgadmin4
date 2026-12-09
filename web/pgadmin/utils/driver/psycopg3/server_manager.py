@@ -95,7 +95,8 @@ class ServerManager(object):
         # map superseded, so a connection opened while one ran is not
         # published (see Connection._publish_unless_superseded).
         manager.settings_generation = 0
-        # The ids reserve_conn_id() handed out that have no connection yet.
+        # The ids reserve_conn_id() handed out, held until released by id,
+        # so a full release does not free an open tab's ids.
         manager.reserved_conn_ids = set()
         return manager
 
@@ -291,7 +292,7 @@ class ServerManager(object):
     def reserve_conn_id(self):
         """
         Return a connection id that no connection or reservation uses, and
-        reserve it until connection() or release() is called with it.
+        reserve it until release() is called with it.
         """
         with self.settings_lock:
             while True:
@@ -396,8 +397,6 @@ WHERE db.oid = {0}""".format(did))
                 if conn is not None:
                     self.connections.setdefault(my_id, conn)
                 if my_id in self.connections:
-                    if conn_id is not None:
-                        self.reserved_conn_ids.discard(str(conn_id))
                     return self.connections[my_id]
         # An update() ran since the database was chosen, or the connection
         # found was released since; choose again.
