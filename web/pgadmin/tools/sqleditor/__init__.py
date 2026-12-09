@@ -288,10 +288,10 @@ def initialize_viewdata(trans_id, cmd_type, obj_type, sgid, sid, did, obj_id):
     else:
         kwargs['encpass'] = None
 
-    # Create asynchronous connection using random connection id.
-    conn_id = str(secrets.choice(range(1, 9999999)))
+    conn_id = None
     try:
         manager = get_driver(PG_DEFAULT_DRIVER).connection_manager(sid)
+        conn_id = manager.reserve_conn_id()
         # default_conn is same connection which is created when user connect to
         # database from tree
         conn = manager.connection(conn_id=conn_id,
@@ -305,6 +305,7 @@ def initialize_viewdata(trans_id, cmd_type, obj_type, sgid, sid, did, obj_id):
             conn,**kwargs)
         if not status:
             current_app.logger.error(msg)
+            _release_conn_ids(manager, [conn_id])
             if conn.sign_in_again is True:
                 return sign_in_again_response(server, msg)
             # A token method has no database password to ask for.
@@ -335,11 +336,14 @@ def initialize_viewdata(trans_id, cmd_type, obj_type, sgid, sid, did, obj_id):
         raise
     except Exception as e:
         current_app.logger.error(e)
+        if conn_id is not None:
+            _release_conn_ids(manager, [conn_id])
         return internal_server_error(errormsg=str(e))
 
     status, msg = default_conn.connect()
     if not status:
         current_app.logger.error(msg)
+        _release_conn_ids(manager, [conn_id])
         if default_conn.sign_in_again is True:
             return sign_in_again_response(server, msg)
         return internal_server_error(errormsg=str(msg))
@@ -347,6 +351,7 @@ def initialize_viewdata(trans_id, cmd_type, obj_type, sgid, sid, did, obj_id):
     status, msg = conn.connect()
     if not status:
         current_app.logger.error(msg)
+        _release_conn_ids(manager, [conn_id])
         if conn.sign_in_again is True:
             return sign_in_again_response(server, msg)
         return internal_server_error(errormsg=str(msg))
@@ -363,9 +368,11 @@ def initialize_viewdata(trans_id, cmd_type, obj_type, sgid, sid, did, obj_id):
         )
 
     except ObjectGone:
+        _release_conn_ids(manager, [conn_id])
         raise
     except Exception as e:
         current_app.logger.error(e)
+        _release_conn_ids(manager, [conn_id])
         return internal_server_error(errormsg=str(e))
 
     if 'gridData' not in session:
@@ -610,14 +617,13 @@ def _has_custom_credentials(manager, **kwargs):
                 (role and role != manager.role))
 
 
-def _init_sqleditor(trans_id, connect, sgid, sid, did, dbname=None, **kwargs):
-    # Create asynchronous connection using random connection id.
-    conn_id = kwargs['conn_id'] if 'conn_id' in kwargs else str(
-        secrets.choice(range(1, 9999999)))
-    if 'conn_id' in kwargs:
-        kwargs.pop('conn_id')
+def _release_conn_ids(manager, conn_ids):
+    for conn_id in conn_ids:
+        manager.release(conn_id=conn_id)
 
-    conn_id_ac = str(secrets.choice(range(1, 9999999)))
+
+def _init_sqleditor(trans_id, connect, sgid, sid, did, dbname=None, **kwargs):
+    conn_id = kwargs.pop('conn_id', None)
     server = get_server(sid)
     if server is None:
         return True, internal_server_error(
@@ -633,6 +639,15 @@ def _init_sqleditor(trans_id, connect, sgid, sid, did, dbname=None, **kwargs):
                                                                shared_server)
     manager = get_driver(PG_DEFAULT_DRIVER).connection_manager(sid)
 
+    # A passed-in conn_id belongs to a live tab, so only release ids
+    # reserved here.
+    reserved = []
+    if conn_id is None:
+        conn_id = manager.reserve_conn_id()
+        reserved.append(conn_id)
+    conn_id_ac = manager.reserve_conn_id()
+    reserved.append(conn_id_ac)
+
     if kwargs.get('password', None) is None:
         kwargs['encpass'] = server.password
     else:
@@ -647,6 +662,7 @@ def _init_sqleditor(trans_id, connect, sgid, sid, did, dbname=None, **kwargs):
         )
     except Exception as e:
         current_app.logger.error(e)
+        _release_conn_ids(manager, reserved)
         return True, internal_server_error(errormsg=str(e)), '', ''
 
     pref = Preferences.module('sqleditor')
@@ -671,6 +687,7 @@ def _init_sqleditor(trans_id, connect, sgid, sid, did, dbname=None, **kwargs):
                 conn, **kwargs)
             if not status:
                 current_app.logger.error(msg)
+                _release_conn_ids(manager, reserved)
                 if conn.sign_in_again is True:
                     return True, sign_in_again_response(server, msg), '', ''
                 # A token method has no database password to ask for.
@@ -731,6 +748,7 @@ def _init_sqleditor(trans_id, connect, sgid, sid, did, dbname=None, **kwargs):
         raise
     except Exception as e:
         current_app.logger.error(e)
+        _release_conn_ids(manager, reserved)
         return True, internal_server_error(errormsg=str(e)), '', ''
 
     if 'gridData' not in session:

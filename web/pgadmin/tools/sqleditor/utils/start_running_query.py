@@ -10,7 +10,6 @@
 """Start executing the query in async mode."""
 
 import pickle
-import secrets
 from threading import Thread
 from flask import Response, current_app, copy_current_request_context
 from flask_babel import gettext
@@ -37,7 +36,7 @@ class StartRunningQuery:
     def __init__(self, blueprint_object, logger):
         self.http_session = None
         self.blueprint_object = blueprint_object
-        self.connection_id = str(secrets.choice(range(1, 9999999)))
+        self.connection_id = None
         self.logger = logger
 
     def execute(self, sql, trans_id, http_session, connect=False):
@@ -67,6 +66,8 @@ class StartRunningQuery:
                 manager = get_driver(
                     PG_DEFAULT_DRIVER).connection_manager(
                     transaction_object.sid)
+                if self.connection_id is None:
+                    self.connection_id = manager.reserve_conn_id()
                 conn = manager.connection(
                     did=transaction_object.did,
                     conn_id=self.connection_id,
