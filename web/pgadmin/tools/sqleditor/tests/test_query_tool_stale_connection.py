@@ -9,6 +9,7 @@
 
 import json
 import secrets
+import time
 from unittest import mock
 
 from pgadmin.browser.server_groups.servers.databases.tests import utils as \
@@ -83,30 +84,19 @@ class TestQueryToolStaleConnection(BaseTestGenerator):
         getattr(self, '_test_' + self.scenario)()
 
     def _test_close(self):
-        self._assert_ids_free(CLOSE_IDS)
-        self._connect(self.did_a)
-        trans_id = self._open(self.did_a, self.name_a, CLOSE_IDS)
-        self.assertNotIn('CONN:5550002', self.manager.connections)
+        trans_id = self._open_for_close()
         self._close(trans_id)
         self._assert_closed()
 
     def _test_close_dead_backend(self):
-        self._assert_ids_free(CLOSE_IDS)
-        self._connect(self.did_a)
-        trans_id = self._open(self.did_a, self.name_a, CLOSE_IDS)
-        self.assertNotIn('CONN:5550002', self.manager.connections)
-
+        trans_id = self._open_for_close()
         data = self._query(trans_id, 'SELECT pg_backend_pid()')
-        pid = data['result'][0][0]
-        admin = self._admin_connection()
-        admin.autocommit = True
-        try:
-            admin.cursor().execute('SELECT pg_terminate_backend(%s)', (pid,))
-        finally:
-            admin.close()
+        self._terminate_backend(data['result'][0][0])
         # psycopg only marks the connection closed once it is used.
         res = self._run(trans_id, 'SELECT 1')
         self.assertEqual(res.status_code, 503, res.data)
+        self.assertEqual(
+            json.loads(res.data.decode())['info'], 'CONNECTION_LOST')
         self.assertFalse(
             self.manager.connections['CONN:5550001'].connected())
 
@@ -117,9 +107,11 @@ class TestQueryToolStaleConnection(BaseTestGenerator):
         self._assert_ids_free(COLLISION_IDS)
         self._connect(self.did_a)
         self._connect(self.did_b)
-        trans_1 = self._open(self.did_a, self.name_a, COLLISION_IDS)
+        trans_1, conn_id_1 = self._open(
+            self.did_a, self.name_a, COLLISION_IDS)
+        self.assertEqual(conn_id_1, '5550011')
         trans_2, conn_id_2 = self._open(
-            self.did_b, self.name_b, COLLISION_IDS, return_conn_id=True)
+            self.did_b, self.name_b, COLLISION_IDS)
 
         self.assertEqual(self._current_database(trans_2), self.name_b)
         self.assertEqual(self._current_database(trans_1), self.name_a)
@@ -131,7 +123,10 @@ class TestQueryToolStaleConnection(BaseTestGenerator):
         dbname = 'no_such_db_' + str(secrets.choice(range(10000, 65535)))
         trans_id = str(secrets.choice(range(1, 9999999)))
         res = self._initialize(trans_id, self.did_b, dbname)
-        self.assertNotEqual(res.status_code, 200)
+        # The connect error is returned as a password prompt.
+        self.assertEqual(res.status_code, 428, res.data)
+        self.assertIn('database "{0}" does not exist'.format(dbname),
+                      json.loads(res.data.decode())['result']['errmsg'])
         self.assertEqual(set(self.manager.connections), conns_before)
         self.assertEqual(_reserved(self.manager), reserved_before)
 
@@ -144,6 +139,15 @@ class TestQueryToolStaleConnection(BaseTestGenerator):
         # Leftovers would break the next scenario's precondition instead of
         # failing on the bug.
         self.addCleanup(self._release_ids, ids)
+
+    def _open_for_close(self):
+        self._assert_ids_free(CLOSE_IDS)
+        self._connect(self.did_a)
+        trans_id, conn_id = self._open(self.did_a, self.name_a, CLOSE_IDS)
+        self.assertEqual(conn_id, '5550001')
+        self.assertIn('CONN:5550001', self.manager.connections)
+        self.assertNotIn('CONN:5550002', self.manager.connections)
+        return trans_id
 
     def _assert_closed(self):
         conns = {'CONN:{0}'.format(i) for i in CLOSE_IDS}
@@ -158,16 +162,13 @@ class TestQueryToolStaleConnection(BaseTestGenerator):
                 trans_id, test_utils.SERVER_GROUP, self.sid, did),
             data=json.dumps({'dbname': dbname}))
 
-    def _open(self, did, dbname, ids, return_conn_id=False):
+    def _open(self, did, dbname, ids):
         trans_id = str(secrets.choice(range(1, 9999999)))
         with _forced_ids(*ids):
             res = self._initialize(trans_id, did, dbname)
         self.addCleanup(self._close, trans_id)
         self.assertEqual(res.status_code, 200, res.data)
-        if return_conn_id:
-            conn_id = json.loads(res.data.decode())['data']['connId']
-            return trans_id, conn_id
-        return trans_id
+        return trans_id, json.loads(res.data.decode())['data']['connId']
 
     def _close(self, trans_id):
         self.tester.delete('/sqleditor/close/{0}'.format(trans_id))
@@ -209,6 +210,26 @@ class TestQueryToolStaleConnection(BaseTestGenerator):
             self.server['db'], self.server['username'],
             self.server['db_password'], self.server['host'],
             self.server['port'], self.server['sslmode'])
+
+    def _terminate_backend(self, pid):
+        admin = self._admin_connection()
+        admin.autocommit = True
+        try:
+            cursor = admin.cursor()
+            cursor.execute('SELECT pg_terminate_backend(%s)', (pid,))
+            # The terminate only signals the backend; wait for it to exit.
+            deadline = time.monotonic() + 30
+            while True:
+                cursor.execute(
+                    'SELECT 1 FROM pg_catalog.pg_stat_activity '
+                    'WHERE pid = %s', (pid,))
+                if cursor.fetchone() is None:
+                    return
+                if time.monotonic() > deadline:
+                    self.fail('Backend {0} did not exit'.format(pid))
+                time.sleep(0.1)
+        finally:
+            admin.close()
 
     def _drop_databases(self):
         for name in (self.name_a, self.name_b):
