@@ -53,6 +53,27 @@ class ManagerWithoutInitCanReserveTest(BaseTestGenerator):
         self.assertIsInstance(m.reserve_conn_id(), str)
 
 
+class _SlowCheckSet(set):
+    """
+    A set whose first membership test waits for a second one, so that
+    without a lock both threads pass the check before either adds.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.second_check = threading.Event()
+        self.calls = 0
+
+    def __contains__(self, item):
+        found = super().__contains__(item)
+        self.calls += 1
+        if self.calls == 1:
+            self.second_check.wait(0.5)
+        else:
+            self.second_check.set()
+        return found
+
+
 class ConcurrentReserveTest(BaseTestGenerator):
     """Two threads drawing the same number get different ids."""
 
@@ -60,6 +81,7 @@ class ConcurrentReserveTest(BaseTestGenerator):
 
     def runTest(self):
         m = _manager()
+        m.reserved_conn_ids = _SlowCheckSet()
         results = []
         with patch.object(server_manager.secrets, 'choice',
                           side_effect=[9, 9, 10]):
