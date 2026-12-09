@@ -10,6 +10,7 @@
 """Closing a Query Tool tab releases its connections by id, and never
 creates an entry in the server manager to do so."""
 
+import contextlib
 import pickle
 import unittest
 from types import SimpleNamespace
@@ -75,7 +76,9 @@ class CloseSqleditorSessionTestCase(BaseTestGenerator):
                 manager
             session['gridData'] = {
                 '7': {'command_obj': pickle.dumps(cmd_obj)}}
-            sqleditor.close_sqleditor_session(7)
+            with (self.assertLogs(self.app.logger, 'ERROR')
+                  if self.main == 'raises' else contextlib.nullcontext()):
+                sqleditor.close_sqleditor_session(7)
 
         # The adhoc check counts live connections only, so it runs only when
         # this tab's own was live.
