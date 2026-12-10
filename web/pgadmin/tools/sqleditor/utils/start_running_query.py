@@ -38,8 +38,24 @@ class StartRunningQuery:
         self.blueprint_object = blueprint_object
         self.connection_id = None
         self.logger = logger
+        self.__manager = None
+        self.__reserved_id = None
 
     def execute(self, sql, trans_id, http_session, connect=False):
+        try:
+            return self.__execute(sql, trans_id, http_session, connect)
+        finally:
+            # Not yet recorded in the transaction, so closing the tab would
+            # not release it.
+            if self.__reserved_id is not None:
+                try:
+                    self.__manager.release(conn_id=self.__reserved_id)
+                except Exception:
+                    self.logger.exception(
+                        'Could not release connection %s.',
+                        self.__reserved_id)
+
+    def __execute(self, sql, trans_id, http_session, connect):
         session_obj = StartRunningQuery.retrieve_session_information(
             http_session,
             trans_id
@@ -62,14 +78,13 @@ class StartRunningQuery:
             transaction_object.update_fetched_row_cnt(0)
             self.__retrieve_connection_id(transaction_object)
 
-            manager = None
-            reserved_id = None
             try:
                 manager = get_driver(
                     PG_DEFAULT_DRIVER).connection_manager(
                     transaction_object.sid)
                 if self.connection_id is None:
-                    self.connection_id = reserved_id = \
+                    self.__manager = manager
+                    self.connection_id = self.__reserved_id = \
                         manager.reserve_conn_id()
                 conn = manager.connection(
                     did=transaction_object.did,
@@ -80,11 +95,9 @@ class StartRunningQuery:
                     **({"database": transaction_object.dbname} if hasattr(
                         transaction_object,'dbname') else {}))
             except (ConnectionLost, SSHTunnelConnectionLost, CryptKeyMissing):
-                self.__release_reserved(manager, reserved_id)
                 raise
             except Exception as e:
                 self.logger.error(e)
-                self.__release_reserved(manager, reserved_id)
                 return internal_server_error(errormsg=str(e))
 
             # Connect to the Server if not connected.
@@ -97,14 +110,12 @@ class StartRunningQuery:
                 # This is required for asking user to enter password
                 # when password is not saved for the server
                 if response is not None:
-                    self.__release_reserved(manager, reserved_id)
                     return response
                 # If the reconnect failed (e.g. the database no longer
                 # exists, or the user the connection was changed to cannot
                 # log in), show the error rather than running the query on
                 # the dead connection, which would only report it as lost.
                 if not status:
-                    self.__release_reserved(manager, reserved_id)
                     return make_json_response(
                         data={
                             'status': False, 'result': errmsg,
@@ -141,12 +152,6 @@ class StartRunningQuery:
             }
         )
 
-    @staticmethod
-    def __release_reserved(manager, conn_id):
-        # The transaction only records the id once the query runs.
-        if conn_id is not None:
-            manager.release(conn_id=conn_id)
-
     def __retrieve_connection_id(self, trans_obj):
         conn_id = trans_obj.conn_id
         # if conn_id is None then we will have to create a new connection
@@ -161,6 +166,7 @@ class StartRunningQuery:
 
         StartRunningQuery.save_transaction_in_session(session_obj,
                                                       trans_id, trans_obj)
+        self.__reserved_id = None
 
         if trans_obj.server_cursor and sql != 'COMMIT;' and sql != 'ROLLBACK;':
             conn.release_async_cursor()

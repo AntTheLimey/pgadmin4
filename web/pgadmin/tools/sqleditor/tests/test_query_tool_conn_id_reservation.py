@@ -14,6 +14,7 @@ and release what they reserved when the open fails."""
 import unittest
 from unittest.mock import MagicMock, patch
 
+from pgadmin.utils.exception import ConnectionLost
 from pgadmin.utils.route import BaseTestGenerator
 
 import pgadmin.tools.sqleditor as sqleditor
@@ -204,12 +205,18 @@ class InitViewdataConnIdTestCase(BaseTestGenerator):
 
 class StartRunningQueryConnIdTestCase(BaseTestGenerator):
     """Running a query on a transaction with no connection reserves a new
-    id, released when the connection fails; one with a connection keeps
+    id, released when the query cannot start; one with a connection keeps
     its id."""
 
     scenarios = [
-        ('Transaction has no connection', dict(conn_id=None)),
-        ('Transaction has a connection', dict(conn_id='9')),
+        ('Transaction has no connection',
+         dict(conn_id=None, error=None, release_raises=False)),
+        ('Transaction has a connection',
+         dict(conn_id='9', error=None, release_raises=False)),
+        ('Connection lost', dict(conn_id=None, error=ConnectionLost,
+                                 release_raises=False)),
+        ('Release fails', dict(conn_id=None, error=ConnectionLost,
+                               release_raises=True)),
     ]
 
     def setUp(self):
@@ -218,7 +225,12 @@ class StartRunningQueryConnIdTestCase(BaseTestGenerator):
     def runTest(self):
         trans_obj = MagicMock(conn_id=self.conn_id)
         manager = MagicMock()
-        manager.connection.side_effect = Exception('stop here')
+        manager.connection.side_effect = (
+            ConnectionLost(1, 'postgres', '0') if self.error
+            else Exception('stop here'))
+        if self.release_raises:
+            manager.release.side_effect = Exception('release failed')
+        logger = MagicMock()
 
         module = 'pgadmin.tools.sqleditor.utils.start_running_query'
         with self.app.test_request_context(), \
@@ -229,8 +241,11 @@ class StartRunningQueryConnIdTestCase(BaseTestGenerator):
                 patch(module + '.get_driver') as get_driver:
             get_driver.return_value.connection_manager.return_value = \
                 manager
-            StartRunningQuery(MagicMock(), MagicMock()).execute(
-                'SELECT 1', 1234, {})
+            run = StartRunningQuery(MagicMock(), logger).execute
+            if self.error:
+                self.assertRaises(self.error, run, 'SELECT 1', 1234, {})
+            else:
+                run('SELECT 1', 1234, {})
 
         used = manager.connection.call_args.kwargs['conn_id']
         if self.conn_id is None:
@@ -241,3 +256,4 @@ class StartRunningQueryConnIdTestCase(BaseTestGenerator):
             manager.reserve_conn_id.assert_not_called()
             self.assertEqual(used, '9')
             manager.release.assert_not_called()
+        self.assertEqual(logger.exception.called, self.release_raises)
