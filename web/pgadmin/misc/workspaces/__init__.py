@@ -415,6 +415,10 @@ def check_and_delete_adhoc_server(sid):
     for key, value in manager.connections.items():
         if key.startswith('CONN') and value.connected():
             return
+    # An open tab keeps its ids reserved even while its connection is not
+    # open, e.g. a new tab after a change of connection.
+    if manager.reserved_conn_ids:
+        return
 
     # Assumption at this point all the Query Tool and PSQL connections
     # is closed, so now we can release the manager
