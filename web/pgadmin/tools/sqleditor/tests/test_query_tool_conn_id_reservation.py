@@ -204,7 +204,8 @@ class InitViewdataConnIdTestCase(BaseTestGenerator):
 
 class StartRunningQueryConnIdTestCase(BaseTestGenerator):
     """Running a query on a transaction with no connection reserves a new
-    id; one with a connection keeps its id."""
+    id, released when the connection fails; one with a connection keeps
+    its id."""
 
     scenarios = [
         ('Transaction has no connection', dict(conn_id=None)),
@@ -235,6 +236,8 @@ class StartRunningQueryConnIdTestCase(BaseTestGenerator):
         if self.conn_id is None:
             manager.reserve_conn_id.assert_called_once_with()
             self.assertIs(used, manager.reserve_conn_id.return_value)
+            manager.release.assert_called_once_with(conn_id=used)
         else:
             manager.reserve_conn_id.assert_not_called()
             self.assertEqual(used, '9')
+            manager.release.assert_not_called()

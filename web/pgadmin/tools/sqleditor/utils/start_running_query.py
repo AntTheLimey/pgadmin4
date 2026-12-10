@@ -62,12 +62,15 @@ class StartRunningQuery:
             transaction_object.update_fetched_row_cnt(0)
             self.__retrieve_connection_id(transaction_object)
 
+            manager = None
+            reserved_id = None
             try:
                 manager = get_driver(
                     PG_DEFAULT_DRIVER).connection_manager(
                     transaction_object.sid)
                 if self.connection_id is None:
-                    self.connection_id = manager.reserve_conn_id()
+                    self.connection_id = reserved_id = \
+                        manager.reserve_conn_id()
                 conn = manager.connection(
                     did=transaction_object.did,
                     conn_id=self.connection_id,
@@ -77,9 +80,11 @@ class StartRunningQuery:
                     **({"database": transaction_object.dbname} if hasattr(
                         transaction_object,'dbname') else {}))
             except (ConnectionLost, SSHTunnelConnectionLost, CryptKeyMissing):
+                self.__release_reserved(manager, reserved_id)
                 raise
             except Exception as e:
                 self.logger.error(e)
+                self.__release_reserved(manager, reserved_id)
                 return internal_server_error(errormsg=str(e))
 
             # Connect to the Server if not connected.
@@ -92,12 +97,14 @@ class StartRunningQuery:
                 # This is required for asking user to enter password
                 # when password is not saved for the server
                 if response is not None:
+                    self.__release_reserved(manager, reserved_id)
                     return response
                 # If the reconnect failed (e.g. the database no longer
                 # exists, or the user the connection was changed to cannot
                 # log in), show the error rather than running the query on
                 # the dead connection, which would only report it as lost.
                 if not status:
+                    self.__release_reserved(manager, reserved_id)
                     return make_json_response(
                         data={
                             'status': False, 'result': errmsg,
@@ -133,6 +140,12 @@ class StartRunningQuery:
                 'notifies': notifies,
             }
         )
+
+    @staticmethod
+    def __release_reserved(manager, conn_id):
+        # The transaction only records the id once the query runs.
+        if conn_id is not None:
+            manager.release(conn_id=conn_id)
 
     def __retrieve_connection_id(self, trans_obj):
         conn_id = trans_obj.conn_id
