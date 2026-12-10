@@ -31,8 +31,7 @@ class AdhocServerKeptWhileIdsReservedTest(BaseTestGenerator):
         m.connections = {}
         m.db_info = {}
         m.db = 'postgres'
-        # The old tab's ids, then the new tab's, reserved before the old
-        # tab is closed; the new tab's connection is not opened yet.
+        # Old tab 11/12, new unconnected tab 21/22.
         m.reserved_conn_ids.update({'11', '12', '21', '22'})
         driver = MagicMock()
         driver.connection_manager.return_value = m
@@ -65,7 +64,8 @@ class AdhocServerDeletedWithLastTabTest(BaseTestGenerator):
 
     def runTest(self):
         m = ServerManager.__new__(ServerManager)
-        m.connections = {'CONN:11': MagicMock()}
+        m.connections = {
+            'CONN:11': MagicMock(**{'connected.return_value': True})}
         m.db_info = {}
         m.db = 'postgres'
         m.reserved_conn_ids.update({'11', '12', '21', '22'})
