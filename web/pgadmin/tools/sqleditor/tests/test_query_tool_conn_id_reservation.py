@@ -217,7 +217,10 @@ class StartRunningQueryConnIdTestCase(BaseTestGenerator):
                                  release_raises=False)),
         ('Release fails', dict(conn_id=None, error=ConnectionLost,
                                release_raises=True)),
+        ('Query starts', dict(conn_id=None, error=None, release_raises=False,
+                              starts=True)),
     ]
+    starts = False
 
     def setUp(self):
         unittest.TestCase.setUp(self)
@@ -225,9 +228,10 @@ class StartRunningQueryConnIdTestCase(BaseTestGenerator):
     def runTest(self):
         trans_obj = MagicMock(conn_id=self.conn_id)
         manager = MagicMock()
-        manager.connection.side_effect = (
-            ConnectionLost(1, 'postgres', '0') if self.error
-            else Exception('stop here'))
+        if not self.starts:
+            manager.connection.side_effect = (
+                ConnectionLost(1, 'postgres', '0') if self.error
+                else Exception('stop here'))
         if self.release_raises:
             manager.release.side_effect = Exception('release failed')
         logger = MagicMock()
@@ -238,7 +242,13 @@ class StartRunningQueryConnIdTestCase(BaseTestGenerator):
                       '.retrieve_session_information',
                       return_value={'command_obj': b''}), \
                 patch(module + '.pickle.loads', return_value=trans_obj), \
-                patch(module + '.get_driver') as get_driver:
+                patch(module + '.get_driver') as get_driver, \
+                patch(module + '.apply_explain_plan_wrapper_if_needed'), \
+                patch(module + '.get_display_bytea_as_hex'), \
+                patch(module + '.QueryThread'), \
+                patch(module + '.make_json_response'), \
+                patch(module + '.StartRunningQuery'
+                      '.save_transaction_in_session'):
             get_driver.return_value.connection_manager.return_value = \
                 manager
             run = StartRunningQuery(MagicMock(), logger).execute
@@ -248,7 +258,10 @@ class StartRunningQueryConnIdTestCase(BaseTestGenerator):
                 run('SELECT 1', 1234, {})
 
         used = manager.connection.call_args.kwargs['conn_id']
-        if self.conn_id is None:
+        if self.starts:
+            trans_obj.set_connection_id.assert_called_once_with(used)
+            manager.release.assert_not_called()
+        elif self.conn_id is None:
             manager.reserve_conn_id.assert_called_once_with()
             self.assertIs(used, manager.reserve_conn_id.return_value)
             manager.release.assert_called_once_with(conn_id=used)
