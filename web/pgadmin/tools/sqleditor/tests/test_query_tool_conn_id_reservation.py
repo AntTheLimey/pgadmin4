@@ -171,8 +171,12 @@ class InitViewdataConnIdTestCase(BaseTestGenerator):
         ('View/Edit Data loses its connection', dict(
             connect=CONNECTED, registry_error=None, status=503,
             conn_error=sqleditor.ConnectionLost(1, None, None))),
+        ('SSH tunnel lost while connecting', dict(
+            connect=CONNECTED, registry_error=None, status=503,
+            connect_error=sqleditor.SSHTunnelConnectionLost('tunnel'))),
     ]
     conn_error = None
+    connect_error = None
 
     def setUp(self):
         unittest.TestCase.setUp(self)
@@ -182,6 +186,7 @@ class InitViewdataConnIdTestCase(BaseTestGenerator):
         manager.reserve_conn_id.side_effect = ['201']
         conn = MagicMock(sign_in_again=False)
         conn.connect.return_value = (True, None)
+        conn.connect.side_effect = self.connect_error
         manager.connection.return_value = conn
         manager.connection.side_effect = self.conn_error
 

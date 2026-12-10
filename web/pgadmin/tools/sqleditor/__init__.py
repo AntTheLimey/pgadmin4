@@ -342,21 +342,25 @@ def initialize_viewdata(trans_id, cmd_type, obj_type, sgid, sid, did, obj_id):
             _release_conn_ids(manager, [conn_id])
         return internal_server_error(errormsg=str(e))
 
-    status, msg = default_conn.connect()
-    if not status:
-        current_app.logger.error(msg)
-        _release_conn_ids(manager, [conn_id])
-        if default_conn.sign_in_again is True:
-            return sign_in_again_response(server, msg)
-        return internal_server_error(errormsg=str(msg))
+    try:
+        status, msg = default_conn.connect()
+        if not status:
+            current_app.logger.error(msg)
+            _release_conn_ids(manager, [conn_id])
+            if default_conn.sign_in_again is True:
+                return sign_in_again_response(server, msg)
+            return internal_server_error(errormsg=str(msg))
 
-    status, msg = conn.connect()
-    if not status:
-        current_app.logger.error(msg)
+        status, msg = conn.connect()
+        if not status:
+            current_app.logger.error(msg)
+            _release_conn_ids(manager, [conn_id])
+            if conn.sign_in_again is True:
+                return sign_in_again_response(server, msg)
+            return internal_server_error(errormsg=str(msg))
+    except Exception:
         _release_conn_ids(manager, [conn_id])
-        if conn.sign_in_again is True:
-            return sign_in_again_response(server, msg)
-        return internal_server_error(errormsg=str(msg))
+        raise
     try:
         # if object type is partition then it is nothing but a table.
         if obj_type == 'partition':
