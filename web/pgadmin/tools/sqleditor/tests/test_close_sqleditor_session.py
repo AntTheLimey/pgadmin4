@@ -27,16 +27,15 @@ class CloseSqleditorSessionTestCase(BaseTestGenerator):
 
     scenarios = [
         ('Main connected, autocomplete never opened',
-         dict(main='live', autocomplete=None, cancelled=['11'], adhoc=True)),
+         dict(main='live', autocomplete=None, cancelled=['11'])),
         ('Main dead, autocomplete never opened',
-         dict(main='dead', autocomplete=None, cancelled=[], adhoc=False)),
+         dict(main='dead', autocomplete=None, cancelled=[])),
         ('Both connected',
-         dict(main='live', autocomplete='live', cancelled=['11', '12'],
-              adhoc=True)),
+         dict(main='live', autocomplete='live', cancelled=['11', '12'])),
         ('Cancel raises',
-         dict(main='raises', autocomplete=None, cancelled=['11'], adhoc=True)),
+         dict(main='raises', autocomplete=None, cancelled=['11'])),
         ('No entries at all',
-         dict(main=None, autocomplete=None, cancelled=[], adhoc=False)),
+         dict(main=None, autocomplete=None, cancelled=[])),
     ]
 
     def setUp(self):
@@ -80,12 +79,9 @@ class CloseSqleditorSessionTestCase(BaseTestGenerator):
                   if self.main == 'raises' else contextlib.nullcontext()):
                 sqleditor.close_sqleditor_session(7)
 
-        # The adhoc check counts live connections only, so it runs only when
-        # this tab's own was live.
-        expected = [call.release(conn_id='11'), call.release(conn_id='12')]
-        if self.adhoc:
-            expected.append(call.adhoc(1))
-        self.assertEqual(parent.mock_calls, expected)
+        self.assertEqual(parent.mock_calls, [call.release(conn_id='11'),
+                                             call.release(conn_id='12'),
+                                             call.adhoc(1)])
         for conn_id, conn in conns.items():
             if conn_id in self.cancelled:
                 conn.cancel_transaction.assert_called_once_with(conn_id, 5)

@@ -956,7 +956,6 @@ def close_sqleditor_session(trans_id):
 
         manager = get_driver(PG_DEFAULT_DRIVER).connection_manager(cmd_obj.sid)
         if manager is not None:
-            main_was_live = False
             for conn_id in (cmd_obj.conn_id,
                             getattr(cmd_obj, 'conn_id_ac', None)):
                 if conn_id is None:
@@ -965,8 +964,6 @@ def close_sqleditor_session(trans_id):
                 # that was never opened, so look it up instead.
                 conn = manager.connections.get(CONN_STRING.format(conn_id))
                 if conn and conn.connected():
-                    if conn_id == cmd_obj.conn_id:
-                        main_was_live = True
                     try:
                         conn.cancel_transaction(conn_id, cmd_obj.did)
                     except Exception:
@@ -974,10 +971,7 @@ def close_sqleditor_session(trans_id):
                             'Could not cancel the transaction of '
                             'connection %s.', conn_id)
                 manager.release(conn_id=conn_id)
-            # It counts only live connections, so a tab whose own was dead
-            # must not delete a server another tab still uses.
-            if main_was_live:
-                check_and_delete_adhoc_server(cmd_obj.sid)
+            check_and_delete_adhoc_server(cmd_obj.sid)
 
 
 def check_transaction_status(trans_id, auto_comp=False):
