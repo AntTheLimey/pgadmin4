@@ -171,12 +171,16 @@ class InitViewdataConnIdTestCase(BaseTestGenerator):
         ('View/Edit Data loses its connection', dict(
             connect=CONNECTED, registry_error=None, status=503,
             conn_error=sqleditor.ConnectionLost(1, None, None))),
-        ('SSH tunnel lost while connecting', dict(
+        ('SSH tunnel lost connecting the default connection', dict(
             connect=CONNECTED, registry_error=None, status=503,
-            connect_error=sqleditor.SSHTunnelConnectionLost('tunnel'))),
+            default_connect_error=sqleditor.SSHTunnelConnectionLost('t'))),
+        ('SSH tunnel lost connecting the tab\'s connection', dict(
+            connect=CONNECTED, registry_error=None, status=503,
+            connect_error=sqleditor.SSHTunnelConnectionLost('t'))),
     ]
     conn_error = None
     connect_error = None
+    default_connect_error = None
 
     def setUp(self):
         unittest.TestCase.setUp(self)
@@ -187,8 +191,15 @@ class InitViewdataConnIdTestCase(BaseTestGenerator):
         conn = MagicMock(sign_in_again=False)
         conn.connect.return_value = (True, None)
         conn.connect.side_effect = self.connect_error
-        manager.connection.return_value = conn
-        manager.connection.side_effect = self.conn_error
+        default_conn = MagicMock(sign_in_again=False)
+        default_conn.connect.return_value = (True, None)
+        default_conn.connect.side_effect = self.default_connect_error
+
+        def connection(**kwargs):
+            if self.conn_error:
+                raise self.conn_error
+            return conn if 'conn_id' in kwargs else default_conn
+        manager.connection.side_effect = connection
 
         with patch.object(sqleditor, 'get_server', return_value=_server()), \
                 patch.object(sqleditor, 'get_driver') as get_driver, \
@@ -199,12 +210,20 @@ class InitViewdataConnIdTestCase(BaseTestGenerator):
                 manager
             registry.get_object.side_effect = self.registry_error
             response = self.tester.post(
-                '/sqleditor/initialize/viewdata/1/3/table/1/1/1/1')
+                '/sqleditor/initialize/viewdata/1/3/table/2/3/4/5')
 
         self.assertEqual(response.status_code, self.status)
         self.assertEqual(manager.reserve_conn_id.call_count, 1)
-        self.assertEqual(manager.connection.call_args_list[0].kwargs[
-            'conn_id'], '201')
+        lookups = [c.kwargs for c in manager.connection.call_args_list]
+        self.assertEqual(
+            (lookups[0]['conn_id'], lookups[0]['did']), ('201', 4))
+        if len(lookups) > 1:
+            self.assertEqual(lookups[1:], [{'did': 4}])
+        if self.default_connect_error:
+            conn.connect.assert_not_called()
+        if self.connect_error:
+            default_conn.connect.assert_called_once()
+            conn.connect.assert_called_once()
         self.assertEqual(_released(manager), {'201'})
 
 
