@@ -49,6 +49,7 @@ from pgadmin.utils.ajax import make_json_response, bad_request, \
     success_return, internal_server_error, service_unavailable, gone
 from pgadmin.utils.driver import get_driver
 from pgadmin.utils.driver.abstract import BaseDriver
+from pgadmin.utils.driver.psycopg3.server_manager import CONN_STRING
 from pgadmin.utils.crypto import encrypt
 from pgadmin.utils.master_password import get_crypt_key
 from pgadmin.utils.auth_method import is_token_auth_method
@@ -287,10 +288,10 @@ def initialize_viewdata(trans_id, cmd_type, obj_type, sgid, sid, did, obj_id):
     else:
         kwargs['encpass'] = None
 
-    # Create asynchronous connection using random connection id.
-    conn_id = str(secrets.choice(range(1, 9999999)))
+    conn_id = None
     try:
         manager = get_driver(PG_DEFAULT_DRIVER).connection_manager(sid)
+        conn_id = manager.reserve_conn_id()
         # default_conn is same connection which is created when user connect to
         # database from tree
         conn = manager.connection(conn_id=conn_id,
@@ -304,6 +305,7 @@ def initialize_viewdata(trans_id, cmd_type, obj_type, sgid, sid, did, obj_id):
             conn,**kwargs)
         if not status:
             current_app.logger.error(msg)
+            _release_conn_ids(manager, [conn_id])
             if conn.sign_in_again is True:
                 return sign_in_again_response(server, msg)
             # A token method has no database password to ask for.
@@ -331,24 +333,34 @@ def initialize_viewdata(trans_id, cmd_type, obj_type, sgid, sid, did, obj_id):
                     errormsg=str(msg))
         default_conn = manager.connection(did=did)
     except (ConnectionLost, SSHTunnelConnectionLost):
+        if conn_id is not None:
+            _release_conn_ids(manager, [conn_id])
         raise
     except Exception as e:
         current_app.logger.error(e)
+        if conn_id is not None:
+            _release_conn_ids(manager, [conn_id])
         return internal_server_error(errormsg=str(e))
 
-    status, msg = default_conn.connect()
-    if not status:
-        current_app.logger.error(msg)
-        if default_conn.sign_in_again is True:
-            return sign_in_again_response(server, msg)
-        return internal_server_error(errormsg=str(msg))
+    try:
+        status, msg = default_conn.connect()
+        if not status:
+            current_app.logger.error(msg)
+            _release_conn_ids(manager, [conn_id])
+            if default_conn.sign_in_again is True:
+                return sign_in_again_response(server, msg)
+            return internal_server_error(errormsg=str(msg))
 
-    status, msg = conn.connect()
-    if not status:
-        current_app.logger.error(msg)
-        if conn.sign_in_again is True:
-            return sign_in_again_response(server, msg)
-        return internal_server_error(errormsg=str(msg))
+        status, msg = conn.connect()
+        if not status:
+            current_app.logger.error(msg)
+            _release_conn_ids(manager, [conn_id])
+            if conn.sign_in_again is True:
+                return sign_in_again_response(server, msg)
+            return internal_server_error(errormsg=str(msg))
+    except Exception:
+        _release_conn_ids(manager, [conn_id])
+        raise
     try:
         # if object type is partition then it is nothing but a table.
         if obj_type == 'partition':
@@ -362,9 +374,11 @@ def initialize_viewdata(trans_id, cmd_type, obj_type, sgid, sid, did, obj_id):
         )
 
     except ObjectGone:
+        _release_conn_ids(manager, [conn_id])
         raise
     except Exception as e:
         current_app.logger.error(e)
+        _release_conn_ids(manager, [conn_id])
         return internal_server_error(errormsg=str(e))
 
     if 'gridData' not in session:
@@ -609,14 +623,13 @@ def _has_custom_credentials(manager, **kwargs):
                 (role and role != manager.role))
 
 
-def _init_sqleditor(trans_id, connect, sgid, sid, did, dbname=None, **kwargs):
-    # Create asynchronous connection using random connection id.
-    conn_id = kwargs['conn_id'] if 'conn_id' in kwargs else str(
-        secrets.choice(range(1, 9999999)))
-    if 'conn_id' in kwargs:
-        kwargs.pop('conn_id')
+def _release_conn_ids(manager, conn_ids):
+    for conn_id in conn_ids:
+        manager.release(conn_id=conn_id)
 
-    conn_id_ac = str(secrets.choice(range(1, 9999999)))
+
+def _init_sqleditor(trans_id, connect, sgid, sid, did, dbname=None, **kwargs):
+    conn_id = kwargs.pop('conn_id', None)
     server = get_server(sid)
     if server is None:
         return True, internal_server_error(
@@ -632,6 +645,15 @@ def _init_sqleditor(trans_id, connect, sgid, sid, did, dbname=None, **kwargs):
                                                                shared_server)
     manager = get_driver(PG_DEFAULT_DRIVER).connection_manager(sid)
 
+    # A passed-in conn_id belongs to a live tab, so only release ids
+    # reserved here.
+    reserved = []
+    if conn_id is None:
+        conn_id = manager.reserve_conn_id()
+        reserved.append(conn_id)
+    conn_id_ac = manager.reserve_conn_id()
+    reserved.append(conn_id_ac)
+
     if kwargs.get('password', None) is None:
         kwargs['encpass'] = server.password
     else:
@@ -646,6 +668,7 @@ def _init_sqleditor(trans_id, connect, sgid, sid, did, dbname=None, **kwargs):
         )
     except Exception as e:
         current_app.logger.error(e)
+        _release_conn_ids(manager, reserved)
         return True, internal_server_error(errormsg=str(e)), '', ''
 
     pref = Preferences.module('sqleditor')
@@ -670,6 +693,7 @@ def _init_sqleditor(trans_id, connect, sgid, sid, did, dbname=None, **kwargs):
                 conn, **kwargs)
             if not status:
                 current_app.logger.error(msg)
+                _release_conn_ids(manager, reserved)
                 if conn.sign_in_again is True:
                     return True, sign_in_again_response(server, msg), '', ''
                 # A token method has no database password to ask for.
@@ -727,9 +751,11 @@ def _init_sqleditor(trans_id, connect, sgid, sid, did, dbname=None, **kwargs):
 
     except (ConnectionLost, SSHTunnelConnectionLost) as e:
         current_app.logger.error(e)
+        _release_conn_ids(manager, reserved)
         raise
     except Exception as e:
         current_app.logger.error(e)
+        _release_conn_ids(manager, reserved)
         return True, internal_server_error(errormsg=str(e)), '', ''
 
     if 'gridData' not in session:
@@ -932,35 +958,24 @@ def close_sqleditor_session(trans_id):
         # Use pickle.loads function to get the command object
         cmd_obj = pickle.loads(cmd_obj_str)
 
-        # if connection id is None then no need to release the connection
-        if cmd_obj.conn_id is not None:
-            manager = get_driver(
-                PG_DEFAULT_DRIVER).connection_manager(cmd_obj.sid)
-            if manager is not None:
-                conn = manager.connection(
-                    did=cmd_obj.did, conn_id=cmd_obj.conn_id)
-
-                # Release the connection
-                if conn.connected():
-                    conn.cancel_transaction(cmd_obj.conn_id, cmd_obj.did)
-                    manager.release(did=cmd_obj.did, conn_id=cmd_obj.conn_id)
-                    # Check if all the connections of the adhoc server is
-                    # closed then delete the server from the pgadmin database.
-                    check_and_delete_adhoc_server(cmd_obj.sid)
-
-        # Close the auto complete connection
-        if hasattr(cmd_obj, 'conn_id_ac') and cmd_obj.conn_id_ac is not None:
-            manager = get_driver(
-                PG_DEFAULT_DRIVER).connection_manager(cmd_obj.sid)
-            if manager is not None:
-                conn = manager.connection(
-                    did=cmd_obj.did, conn_id=cmd_obj.conn_id_ac)
-
-                # Release the connection
-                if conn.connected():
-                    conn.cancel_transaction(cmd_obj.conn_id_ac, cmd_obj.did)
-                    manager.release(did=cmd_obj.did,
-                                    conn_id=cmd_obj.conn_id_ac)
+        manager = get_driver(PG_DEFAULT_DRIVER).connection_manager(cmd_obj.sid)
+        if manager is not None:
+            for conn_id in (cmd_obj.conn_id,
+                            getattr(cmd_obj, 'conn_id_ac', None)):
+                if conn_id is None:
+                    continue
+                # manager.connection() would create an entry for an id
+                # that was never opened, so look it up instead.
+                conn = manager.connections.get(CONN_STRING.format(conn_id))
+                if conn and conn.connected():
+                    try:
+                        conn.cancel_transaction(conn_id, cmd_obj.did)
+                    except Exception:
+                        current_app.logger.exception(
+                            'Could not cancel the transaction of '
+                            'connection %s.', conn_id)
+                manager.release(conn_id=conn_id)
+            check_and_delete_adhoc_server(cmd_obj.sid)
 
 
 def check_transaction_status(trans_id, auto_comp=False):

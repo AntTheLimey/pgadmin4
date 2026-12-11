@@ -393,7 +393,8 @@ def layout_changed():
 def check_and_delete_adhoc_server(sid):
     """
     This function is used to check for adhoc server and if all Query Tool
-    and PSQL connections are closed then delete that server.
+    and PSQL connections are closed, and no open tab holds a reserved
+    connection id, then delete that server.
     """
     server = get_server(sid)
     if server is None:
@@ -415,6 +416,9 @@ def check_and_delete_adhoc_server(sid):
     for key, value in manager.connections.items():
         if key.startswith('CONN') and value.connected():
             return
+    # An open tab holds its ids even while it is not connected.
+    if manager.reserved_conn_ids:
+        return
 
     # Assumption at this point all the Query Tool and PSQL connections
     # is closed, so now we can release the manager

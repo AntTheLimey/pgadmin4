@@ -10,7 +10,6 @@
 """Start executing the query in async mode."""
 
 import pickle
-import secrets
 from threading import Thread
 from flask import Response, current_app, copy_current_request_context
 from flask_babel import gettext
@@ -37,10 +36,26 @@ class StartRunningQuery:
     def __init__(self, blueprint_object, logger):
         self.http_session = None
         self.blueprint_object = blueprint_object
-        self.connection_id = str(secrets.choice(range(1, 9999999)))
+        self.connection_id = None
         self.logger = logger
+        self.__manager = None
+        self.__reserved_id = None
 
     def execute(self, sql, trans_id, http_session, connect=False):
+        try:
+            return self.__execute(sql, trans_id, http_session, connect)
+        finally:
+            # Not yet recorded in the transaction, so closing the tab would
+            # not release it.
+            if self.__reserved_id is not None:
+                try:
+                    self.__manager.release(conn_id=self.__reserved_id)
+                except Exception:
+                    self.logger.exception(
+                        'Could not release connection %s.',
+                        self.__reserved_id)
+
+    def __execute(self, sql, trans_id, http_session, connect):
         session_obj = StartRunningQuery.retrieve_session_information(
             http_session,
             trans_id
@@ -67,6 +82,10 @@ class StartRunningQuery:
                 manager = get_driver(
                     PG_DEFAULT_DRIVER).connection_manager(
                     transaction_object.sid)
+                if self.connection_id is None:
+                    self.__manager = manager
+                    self.connection_id = self.__reserved_id = \
+                        manager.reserve_conn_id()
                 conn = manager.connection(
                     did=transaction_object.did,
                     conn_id=self.connection_id,
@@ -147,6 +166,7 @@ class StartRunningQuery:
 
         StartRunningQuery.save_transaction_in_session(session_obj,
                                                       trans_id, trans_obj)
+        self.__reserved_id = None
 
         if trans_obj.server_cursor and sql != 'COMMIT;' and sql != 'ROLLBACK;':
             conn.release_async_cursor()

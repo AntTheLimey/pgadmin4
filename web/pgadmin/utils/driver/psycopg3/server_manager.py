@@ -12,6 +12,7 @@ Implementation of ServerManager
 """
 import datetime
 import os
+import secrets
 import threading
 import config
 import logging
@@ -94,6 +95,9 @@ class ServerManager(object):
         # map superseded, so a connection opened while one ran is not
         # published (see Connection._publish_unless_superseded).
         manager.settings_generation = 0
+        # The ids reserve_conn_id() handed out, held until released by id,
+        # so a full release does not free an open tab's ids.
+        manager.reserved_conn_ids = set()
         return manager
 
     def __init__(self, server):
@@ -284,6 +288,19 @@ class ServerManager(object):
         """
         return any(conn.connected()
                    for conn in list(self.connections.values()))
+
+    def reserve_conn_id(self):
+        """
+        Return a connection id that no connection or reservation uses, and
+        reserve it until release() is called with it.
+        """
+        with self.settings_lock:
+            while True:
+                conn_id = str(secrets.choice(range(1, 9999999)))
+                if CONN_STRING.format(conn_id) not in self.connections \
+                        and conn_id not in self.reserved_conn_ids:
+                    self.reserved_conn_ids.add(conn_id)
+                    return conn_id
 
     def connection(self, **kwargs):
         database = kwargs.get('database', None)
@@ -579,6 +596,8 @@ WHERE db.oid = {0}""".format(did))
         # is not published once it is gone, and is released outside it.
         if my_id is not None:
             with self.settings_lock:
+                if conn_id is not None:
+                    self.reserved_conn_ids.discard(str(conn_id))
                 conn = self.connections.pop(my_id, None)
                 if conn is not None:
                     conn.superseded = True
