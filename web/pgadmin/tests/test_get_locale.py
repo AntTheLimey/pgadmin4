@@ -25,10 +25,14 @@ class GetLocaleTestCase(BaseTestGenerator):
     # connect_server().
     def setUp(self):
         self._orig_server_mode = config.SERVER_MODE
+        self._orig_default = getattr(config, 'DEFAULT_LANGUAGE', None)
         config.SERVER_MODE = True
+        # With no default, an unknown value falls through to 'en'.
+        config.DEFAULT_LANGUAGE = None
 
     def tearDown(self):
         config.SERVER_MODE = self._orig_server_mode
+        config.DEFAULT_LANGUAGE = self._orig_default
 
     def _get_locale(self):
         return self.app.extensions['babel'].locale_selector()
@@ -67,10 +71,10 @@ class GetLocaleTestCase(BaseTestGenerator):
                 '/', headers={'Cookie': 'PGADMIN_LANGUAGE=it'}):
             self.assertEqual(self._get_locale(), 'it')
 
-        # Values that aren't a key of config.LANGUAGES must fall back to the
-        # default and must never be stored in the session, since flask-babel
-        # raises on unknown locales and a stored bad value would then break
-        # every later request.
+        # Values that aren't a key of config.LANGUAGES must be skipped and
+        # must never be stored in the session, since flask-babel raises on
+        # unknown locales and a stored bad value would then break every
+        # later request.
         with self.app.test_request_context(
                 '/', headers={'Cookie': 'PGADMIN_LANGUAGE=xx'}):
             self.assertEqual(self._get_locale(), 'en')
@@ -79,12 +83,12 @@ class GetLocaleTestCase(BaseTestGenerator):
         with self.app.test_request_context(
                 '/', method='POST', data={'language': 'xx'}):
             self.assertEqual(self._get_locale(), 'en')
-            self.assertEqual(session.get('PGADMIN_LANGUAGE'), 'en')
+            self.assertNotIn('PGADMIN_LANGUAGE', session)
 
         with self.app.test_request_context(
                 '/', method='POST', data={'language': '<script>'}):
             self.assertEqual(self._get_locale(), 'en')
-            self.assertEqual(session.get('PGADMIN_LANGUAGE'), 'en')
+            self.assertNotIn('PGADMIN_LANGUAGE', session)
 
         # A session that already holds a bad value (for example one written
         # before this validation existed) must not be trusted either.
@@ -105,3 +109,158 @@ class GetLocaleTestCase(BaseTestGenerator):
         with self.app.test_request_context(
                 '/', headers={'Cookie': 'PGADMIN_LANGUAGE=xx'}):
             self.assertEqual(str(babel_get_locale()), 'en')
+
+
+class GetLocaleDefaultTestCase(BaseTestGenerator):
+    """With no language chosen by the user, get_locale() uses
+    config.DEFAULT_LANGUAGE, then the browser's Accept-Language, then
+    English (issue #5692).
+    """
+
+    def setUp(self):
+        self._orig_server_mode = config.SERVER_MODE
+        self._orig_default = getattr(config, 'DEFAULT_LANGUAGE', None)
+        config.SERVER_MODE = True
+
+    def tearDown(self):
+        config.SERVER_MODE = self._orig_server_mode
+        config.DEFAULT_LANGUAGE = self._orig_default
+
+    def _locale(self, default, **kwargs):
+        config.DEFAULT_LANGUAGE = default
+        with self.app.test_request_context('/', **kwargs):
+            return self.app.extensions['babel'].locale_selector()
+
+    def runTest(self):
+        from flask import session
+
+        def accept(value, **extra):
+            return {'Accept-Language': value, **extra}
+
+        # No DEFAULT_LANGUAGE: the browser decides.
+        self.assertEqual(
+            self._locale(None, headers=accept('fr-FR,fr;q=0.9')), 'fr')
+        self.assertEqual(
+            self._locale(None, headers=accept('zh-TW')), 'zh_Hant_TW')
+        self.assertEqual(self._locale(None, headers=accept('xx')), 'en')
+        self.assertEqual(self._locale(None), 'en')
+        # q=0 means the browser does not accept that language.
+        self.assertEqual(self._locale(None, headers=accept('fr;q=0')), 'en')
+        self.assertEqual(
+            self._locale(None, headers=accept('xx,fr;q=0')), 'en')
+
+        # DEFAULT_LANGUAGE beats the browser, but not the user's choice.
+        self.assertEqual(self._locale('de', headers=accept('fr')), 'de')
+        self.assertEqual(
+            self._locale('de', headers=accept(
+                'fr', Cookie='PGADMIN_LANGUAGE=it')), 'it')
+        self.assertEqual(
+            self._locale('de', method='POST', data={'language': 'ja'},
+                         headers=accept('fr')), 'ja')
+
+        # A DEFAULT_LANGUAGE pgAdmin doesn't ship is ignored.
+        self.assertEqual(self._locale('fr_FR', headers=accept('it')), 'it')
+
+        # A cookie, session or form value pgAdmin doesn't ship (say, one
+        # the admin removed from LANGUAGES) falls through to the next step
+        # rather than straight to English.
+        self.assertEqual(
+            self._locale('de', headers={'Cookie': 'PGADMIN_LANGUAGE=xx'}),
+            'de')
+        self.assertEqual(
+            self._locale(None, headers=accept(
+                'fr', Cookie='PGADMIN_LANGUAGE=xx')), 'fr')
+        config.DEFAULT_LANGUAGE = 'de'
+        with self.app.test_request_context('/'):
+            session['PGADMIN_LANGUAGE'] = 'xx'
+            self.assertEqual(
+                self.app.extensions['babel'].locale_selector(), 'de')
+        with self.app.test_request_context(
+                '/', method='POST', data={'language': 'xx'}):
+            self.assertEqual(
+                self.app.extensions['babel'].locale_selector(), 'de')
+            self.assertNotIn('PGADMIN_LANGUAGE', session)
+
+        # Through flask-babel, a bad setting and header must not raise.
+        from flask_babel import get_locale as babel_get_locale
+        config.DEFAULT_LANGUAGE = 'French'
+        with self.app.test_request_context('/', headers=accept('xx')):
+            self.assertEqual(str(babel_get_locale()), 'en')
+
+        # The login page's dropdown reads the same language.
+        config.DEFAULT_LANGUAGE = 'de'
+        with self.app.test_request_context('/', headers=accept('fr')):
+            self.assertEqual(
+                self.app.jinja_env.from_string(
+                    '{{ ui_language() }}').render(), 'de')
+
+        # The page's lang attribute names the language it is shown in.
+        from flask import render_template
+        config.DEFAULT_LANGUAGE = None
+        with self.app.test_request_context(
+                '/', headers=accept('fr')):
+            self.assertIn('<html lang="fr">',
+                          render_template('base.html'))
+        # lang takes a BCP 47 tag, not the underscore key.
+        with self.app.test_request_context(
+                '/', headers=accept('zh-TW')):
+            self.assertIn('<html lang="zh-Hant-TW">',
+                          render_template('base.html'))
+
+        # Desktop mode: a saved preference wins, else DEFAULT_LANGUAGE.
+        from unittest.mock import patch
+        from pgadmin import Preferences
+        config.SERVER_MODE = False
+        with patch.object(Preferences, 'raw_value', return_value=None):
+            self.assertEqual(self._locale('de'), 'de')
+        with patch.object(Preferences, 'raw_value', return_value='it'):
+            self.assertEqual(self._locale('de'), 'it')
+
+
+class RegisterLanguageTestCase(BaseTestGenerator):
+    """A sign-in that doesn't post the login form's language (OAuth2,
+    Kerberos) keeps the language the login page was shown in, unless the
+    user already saved one (issue #5692).
+    """
+
+    def setUp(self):
+        self._orig_server_mode = config.SERVER_MODE
+        self._orig_default = getattr(config, 'DEFAULT_LANGUAGE', None)
+        config.SERVER_MODE = True
+        config.DEFAULT_LANGUAGE = None
+
+    def tearDown(self):
+        config.SERVER_MODE = self._orig_server_mode
+        config.DEFAULT_LANGUAGE = self._orig_default
+
+    def _sign_in(self, stored, **kwargs):
+        # Call this hook alone: the other user_logged_in receivers need a
+        # real user and write to the configuration database.
+        from unittest.mock import MagicMock, patch
+        from flask_login import user_logged_in
+        from pgadmin import Preferences
+        hook = next(r for r in user_logged_in.receivers_for(self.app)
+                    if getattr(r, '__name__', '') == 'register_language')
+        module = MagicMock()
+        with patch.object(Preferences, 'raw_value', return_value=stored), \
+                patch.object(Preferences, 'module', return_value=module), \
+                self.app.test_request_context('/', **kwargs):
+            hook(self.app, user=MagicMock(id=1))
+        return module.preference.return_value.set
+
+    def runTest(self):
+        french = {'Accept-Language': 'fr'}
+
+        self._sign_in(None, headers=french).assert_called_once_with('fr')
+        self._sign_in('it', headers=french).assert_not_called()
+        self._sign_in('it', method='POST', data={'language': 'ja'},
+                      headers=french).assert_called_once_with('ja')
+        # An unknown form value is never stored; the page fell through to
+        # the browser's French, so French is what gets kept.
+        self._sign_in(None, method='POST', data={'language': 'xx'},
+                      headers=french).assert_called_once_with('fr')
+
+        # Desktop mode has no login page, so there is no shown language to
+        # keep; saving one would pin the preference to DEFAULT_LANGUAGE.
+        config.SERVER_MODE = False
+        self._sign_in(None, headers=french).assert_not_called()

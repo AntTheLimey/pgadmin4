@@ -27,6 +27,7 @@ from flask_socketio import SocketIO
 from werkzeug.exceptions import HTTPException
 from flask_babel import Babel, gettext
 from flask_babel import gettext as _
+from flask_babel import get_locale as babel_get_locale
 from flask_login import user_logged_in, user_logged_out
 from flask_mail import Mail
 from flask_paranoid import Paranoid
@@ -47,6 +48,8 @@ from pgadmin.utils.locker import isolate_kerberos_credentials, \
     warn_if_no_auth_refusal
 from pgadmin.utils.preferences import Preferences
 from pgadmin.utils.session import create_session_interface, pga_unauthorised
+from pgadmin.utils.ui_language import configured_default_language, \
+    language_to_store, match_browser_language
 from pgadmin.utils.versioned_template_loader import VersionedTemplateLoader
 from datetime import timedelta, datetime
 from pgadmin.setup import get_version, set_version, check_db_tables
@@ -445,7 +448,6 @@ def create_app(app_name=None):
 
     def get_locale():
         """Get the language for the user."""
-        language = 'en'
         if config.SERVER_MODE is False:
             # Get the user language preference from the miscellaneous module
             user_id = None
@@ -458,26 +460,24 @@ def create_app(app_name=None):
             user_language = Preferences.raw_value(
                 'misc', 'user_language', 'user_interface', user_id
             )
-            language = _known_language(user_language) or language
-        else:
-            # If language is available in the request then use that and
-            # remember it in the session, otherwise check the session or
-            # cookie. Only known languages are accepted; anything else
-            # falls back to the default and is never stored.
-            data = request.form
-            if 'language' in data:
-                language = _known_language(data['language']) or language
-                session['PGADMIN_LANGUAGE'] = language
-            elif 'PGADMIN_LANGUAGE' in session:
-                language = _known_language(
-                    session['PGADMIN_LANGUAGE']) or language
-            elif 'PGADMIN_LANGUAGE' in request.cookies:
-                language = _known_language(
-                    request.cookies['PGADMIN_LANGUAGE']) or language
+            return _known_language(user_language) or \
+                configured_default_language() or 'en'
 
-        return language
+        # Skip unknown values so DEFAULT_LANGUAGE and the browser still
+        # apply when a language is removed from LANGUAGES.
+        chosen = _known_language(request.form.get('language'))
+        if chosen:
+            session['PGADMIN_LANGUAGE'] = chosen
+        return chosen or \
+            _known_language(session.get('PGADMIN_LANGUAGE')) or \
+            _known_language(request.cookies.get('PGADMIN_LANGUAGE')) or \
+            configured_default_language() or \
+            match_browser_language(
+                [lang for lang, q in request.accept_languages if q > 0],
+                config.LANGUAGES) or 'en'
 
     babel.init_app(app, locale_selector=get_locale)
+    app.jinja_env.globals['ui_language'] = lambda: str(babel_get_locale())
     ##########################################################################
     # Setup authentication
     ##########################################################################
@@ -745,20 +745,21 @@ def create_app(app_name=None):
     ##########################################################################
     @user_logged_in.connect_via(app)
     def register_language(sender, user):
-        # After logged in, set the language in the preferences if we get from
-        # the login page
-        data = request.form
-        if 'language' in data:
-            language = data['language']
+        # Save the language picked on the login page as the user's
+        # preference. Sign-ins without the login form (OAuth2, Kerberos)
+        # keep the language the page was shown in, unless one is saved.
+        # Desktop mode has no login page.
+        language = language_to_store(
+            _known_language(request.form.get('language')),
+            Preferences.raw_value(
+                'misc', 'user_language', 'user_interface', user.id),
+            str(babel_get_locale()) if config.SERVER_MODE else None)
 
-            # Set the user language preference
-            misc_preference = Preferences.module('misc')
-            user_languages = misc_preference.preference(
-                'user_language'
-            )
-
-            if user_languages and language:
-                language = user_languages.set(language)
+        if language:
+            user_languages = Preferences.module('misc').preference(
+                'user_language')
+            if user_languages:
+                user_languages.set(language)
 
     ##########################################################################
     # Register any local servers we can discover
